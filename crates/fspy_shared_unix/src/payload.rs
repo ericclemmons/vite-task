@@ -2,10 +2,10 @@ use allocator_api2::alloc::Allocator;
 use base64::{Engine as _, prelude::BASE64_STANDARD_NO_PAD};
 use bstr::BStr;
 #[cfg(not(target_env = "musl"))]
-use fspy_shared::ipc::IpcStr;
-#[cfg(not(target_env = "musl"))]
-use fspy_shared::ipc::channel::ChannelConf;
+use fspy_shared::ipc::{AccessChannelConf, IpcStr};
 use wincode::{SchemaRead, SchemaWrite};
+
+use crate::exec::Env;
 
 /// The payload as it travels between processes.
 ///
@@ -17,7 +17,7 @@ use wincode::{SchemaRead, SchemaWrite};
 #[derive(Debug, SchemaWrite, SchemaRead)]
 pub struct Payload<'a> {
     #[cfg(not(target_env = "musl"))]
-    pub ipc_channel_conf: ChannelConf<'a>,
+    pub ipc_channel_conf: AccessChannelConf<'a>,
     #[cfg(target_env = "musl")]
     pub ipc_channel_conf: core::marker::PhantomData<&'a ()>,
 
@@ -51,6 +51,20 @@ pub(crate) const PAYLOAD_ENV_NAME: &str = "FSPY_PAYLOAD";
 pub struct EncodedPayload<'a> {
     pub payload: Payload<'a>,
     pub encoded_string: &'a BStr,
+}
+
+impl EncodedPayload<'_> {
+    /// Returns whether `envs` carries another tracer's payload.
+    ///
+    /// A traced process that runs its own fspy session (a nested `vp run`)
+    /// prepares each child for that inner session. Such an exec belongs to
+    /// the inner trace and must not be injected with this payload.
+    pub fn is_overridden_in<A: Allocator>(&self, envs: &[Env<A>]) -> bool {
+        envs.iter().any(|(name, value)| {
+            name.as_slice() == PAYLOAD_ENV_NAME.as_bytes()
+                && value.as_deref() != Some(self.encoded_string.as_ref())
+        })
+    }
 }
 
 // Seals the view-only design: every field is an inert borrow of leaked
