@@ -15,6 +15,8 @@ use vt_plan::cache_metadata::{CacheMetadata, EnvValueHash};
 use vt_server::Reports;
 use vt_str::Str;
 
+#[cfg(fspy)]
+use super::spawn::TrackedAccesses;
 use super::{
     CacheState,
     fingerprint::{PathRead, PostRunFingerprint, TrackedEnvQuery},
@@ -71,7 +73,7 @@ pub(super) async fn update_cache(
     workspace_root: &Arc<AbsolutePath>,
     cache_dir: &AbsolutePath,
     state: CacheState<'_>,
-    #[cfg(fspy)] path_accesses: Option<&Result<fspy::PathAccessIterable, fspy::TrackingIncomplete>>,
+    #[cfg(fspy)] path_accesses: Option<&TrackedAccesses>,
     reports: Option<&Reports>,
     duration: Duration,
     cancel_token: &CancellationToken,
@@ -106,8 +108,17 @@ pub(super) async fn update_cache(
     // arrived is a subset of what it touched, and an entry
     // built from a subset would replay with inputs and outputs missing.
     #[cfg(fspy)]
-    let Ok(path_accesses) = path_accesses.map(Result::as_ref).transpose() else {
-        return CacheUpdateOutcome::NotUpdated(CacheNotUpdatedReason::TrackingIncomplete);
+    let path_accesses = match path_accesses {
+        Some(TrackedAccesses::Recorded(accesses)) => Some(accesses),
+        Some(TrackedAccesses::Incomplete(reason)) => {
+            return CacheUpdateOutcome::NotUpdated(CacheNotUpdatedReason::TrackingIncomplete(
+                reason.clone(),
+            ));
+        }
+        Some(TrackedAccesses::NestedTracking) => {
+            return CacheUpdateOutcome::NotUpdated(CacheNotUpdatedReason::NestedTracking);
+        }
+        None => None,
     };
 
     // Every schema version's folder is in the task cache, not only this one.

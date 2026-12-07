@@ -12,10 +12,11 @@ use std::sync::Arc;
 use fspy_seccomp_unotify::supervisor::supervise;
 #[cfg(not(target_env = "musl"))]
 use fspy_shared::ipc::IpcStr;
-use fspy_shared::ipc::{PathAccess, channel::channel};
+use fspy_shared::ipc::{PathAccess, access_channel};
 use fspy_shared_unix::{
     exec::ExecResolveConfig,
     payload::{Payload, encode_payload},
+    probe::{PROBE_DIRFD, PROBE_FLAGS, PROBE_MODE, PROBE_REPLY},
     spawn::handle_exec,
 };
 use futures_util::FutureExt;
@@ -28,6 +29,21 @@ use crate::{
     ChildTermination, Command, TrackedChild, arena::PathAccessArena, error::SpawnError,
     ipc::ChannelAccesses,
 };
+
+/// Returns whether the current process is already traced by an outer fspy
+/// session (via `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES` or Linux `seccomp_unotify`).
+pub fn is_traced_by_outer_fspy() -> bool {
+    // Clear `errno` before probing: on glibc >= 2.33 under seccomp_unotify,
+    // `faccessat` calls `SYS_faccessat2` and checks `ret == 0 || errno != ENOSYS`
+    // before returning `ret`. A positive return leaves `errno` untouched, so a
+    // stale `ENOSYS` would trigger a fallback to `SYS_faccessat`.
+    nix::errno::Errno::clear();
+    // SAFETY: `c""` is a valid NUL-terminated C string; an active outer fspy
+    // tracer intercepts the sentinel arguments and returns `PROBE_REPLY`, while
+    // the kernel otherwise rejects the invalid descriptor/mode with `-1`.
+    let ret = unsafe { libc::faccessat(PROBE_DIRFD, c"".as_ptr(), PROBE_MODE, PROBE_FLAGS) };
+    ret == PROBE_REPLY
+}
 
 #[derive(Debug)]
 #[cfg_attr(
@@ -88,8 +104,9 @@ impl SpyImpl {
         mut command: Command,
         cancellation_token: CancellationToken,
     ) -> Result<TrackedChild, SpawnError> {
-        let ipc_receiver = channel(crate::ipc::shm_capacity(), allocator_api2::alloc::Global)
-            .map_err(SpawnError::ChannelCreation)?;
+        let ipc_receiver =
+            access_channel(crate::ipc::shm_capacity(), allocator_api2::alloc::Global)
+                .map_err(SpawnError::ChannelCreation)?;
 
         // The supervisor records the accesses it intercepts into the same
         // channel as the preload library.
